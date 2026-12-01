@@ -18,7 +18,7 @@ function ymd(d) {
 async function fetchSeries(id, cosd, attempt = 0) {
   try {
     const res = await fetch(`https://fred.stlouisfed.org/graph/fredgraph.csv?id=${id}&cosd=${cosd}`, {
-      next: { revalidate: CACHE_TTL / 1000 },
+      cache: "no-store",
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const text = await res.text();

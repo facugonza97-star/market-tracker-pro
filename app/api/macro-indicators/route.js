@@ -29,7 +29,7 @@ export async function GET() {
 
     const res = await fetch(
       `${STABLE}/economic-calendar?from=${from}&to=${to}&apikey=${API_KEY}`,
-      { next: { revalidate: 3600 } }
+      { cache: "no-store" }
     );
     if (!res.ok) {
       console.error("macro-indicators fetch failed:", res.status);

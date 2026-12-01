@@ -28,7 +28,7 @@ async function fetchYearAgoCurve() {
     const to = ymd(target);
     const res = await fetch(
       `${STABLE}/treasury-rates?from=${from}&to=${to}&apikey=${API_KEY}`,
-      { next: { revalidate: YEAR_AGO_TTL / 1000 } }
+      { cache: "no-store" }
     );
     if (!res.ok) return yearAgoCache.data ?? null;
     const data = await res.json();
@@ -48,7 +48,7 @@ export async function GET() {
   }
   try {
     const [res, yearAgo] = await Promise.all([
-      fetch(`${STABLE}/treasury-rates?apikey=${API_KEY}`, { next: { revalidate: 3600 } }),
+      fetch(`${STABLE}/treasury-rates?apikey=${API_KEY}`, { cache: "no-store" }),
       fetchYearAgoCurve(),
     ]);
     if (!res.ok) throw new Error("Treasury fetch failed");

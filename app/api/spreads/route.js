@@ -17,7 +17,7 @@ async function fetchLatest(seriesId) {
     const cosd = ymd(new Date(Date.now() - 120 * 86400000)); // last ~120 days
     const res = await fetch(
       `https://fred.stlouisfed.org/graph/fredgraph.csv?id=${seriesId}&cosd=${cosd}`,
-      { next: { revalidate: CACHE_TTL / 1000 } }
+      { cache: "no-store" }
     );
     if (!res.ok) return null;
     const text = await res.text();

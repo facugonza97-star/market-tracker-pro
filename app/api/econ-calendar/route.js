@@ -21,7 +21,7 @@ export async function GET() {
 
     const res = await fetch(
       `${STABLE}/economic-calendar?from=${from}&to=${to}&apikey=${API_KEY}`,
-      { next: { revalidate: 3600 } }
+      { cache: "no-store" }
     );
     if (!res.ok) {
       console.error("Econ calendar fetch failed:", res.status);

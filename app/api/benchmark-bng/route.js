@@ -23,7 +23,7 @@ const CACHE_TTL = 12 * 3600 * 1000; // 12h
 async function fetchAdjClose(symbol) {
   const res = await fetch(
     `${STABLE}/historical-price-eod/dividend-adjusted?symbol=${symbol}&from=2015-01-01&apikey=${API_KEY}`,
-    { next: { revalidate: 43200 } }
+    { cache: "no-store" }
   );
   if (!res.ok) return null;
   const data = await res.json();

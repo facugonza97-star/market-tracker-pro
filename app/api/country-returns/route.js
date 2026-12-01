@@ -18,7 +18,7 @@ async function fetchAdj(ticker, from, attempt = 0) {
   try {
     const res = await fetch(
       `${STABLE}/historical-price-eod/dividend-adjusted?symbol=${ticker}&from=${from}&apikey=${API_KEY}`,
-      { next: { revalidate: 43200 } }
+      { cache: "no-store" }
     );
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();

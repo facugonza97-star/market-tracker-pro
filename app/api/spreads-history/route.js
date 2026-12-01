@@ -16,7 +16,7 @@ let cache = { data: null, timestamp: 0 };
 const CACHE_TTL = 12 * 3600 * 1000; // 12h
 
 async function fredSeries(id) {
-  const res = await fetch(`${FRED_CSV}?id=${id}`, { next: { revalidate: 43200 } });
+  const res = await fetch(`${FRED_CSV}?id=${id}`, { cache: "no-store" });
   if (!res.ok) return null;
   const text = await res.text();
   const lines = text.trim().split("\n").slice(1); // drop header
