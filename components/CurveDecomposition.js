@@ -1,7 +1,7 @@
 "use client";
 import { useState, useEffect, useMemo } from "react";
 import {
-  ComposedChart, Area, Line, XAxis, YAxis, CartesianGrid, Tooltip, ReferenceLine, ResponsiveContainer,
+  LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ReferenceLine, ResponsiveContainer, LabelList,
 } from "recharts";
 
 const ACCENT = "#5B8DEF";   // tasa real (TIPS)
@@ -86,6 +86,21 @@ function lastOnOrBefore(arr, target) {
   return idx >= 0 ? arr[idx] : null;
 }
 
+// Nice domain + round ticks fitted to [min,max] with a fractional margin.
+function makeTicks(min, max, steps, margin = 0.1) {
+  if (!isFinite(min) || !isFinite(max)) return { domain: [0, 1], ticks: [0, 1] };
+  const span = (max - min) || Math.abs(max) || 1;
+  const m = span * margin;
+  const lo = min - m, hi = max + m;
+  let step = steps[steps.length - 1];
+  for (const s of steps) { if ((hi - lo) / s <= 8) { step = s; break; } }
+  const dlo = Math.floor(lo / step) * step;
+  const dhi = Math.ceil(hi / step) * step;
+  const ticks = [];
+  for (let v = dlo; v <= dhi + 1e-9; v += step) ticks.push(+v.toFixed(4));
+  return { domain: [dlo, dhi], ticks };
+}
+
 // automatic plain-language sentence for a change (formula, not AI)
 function changeSentence(prefix, base, cur) {
   if (!base || !cur) return null;
@@ -106,26 +121,44 @@ function CustomTooltip({ active, payload, label }) {
   if (!active || !payload?.length) return null;
   const p = payload[0]?.payload;
   if (!p) return null;
-  const row = (name, val, color) => (
+  const row = (name, color, chg, lvl) => (
     <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 3 }}>
-      <span style={{ color: "#94A3B8", fontSize: 13, minWidth: 110 }}>{name}</span>
-      <span style={{ color, fontSize: 14, fontWeight: 600, fontFamily: "monospace" }}>{fmtPct(val)}%</span>
+      <span style={{ color: "#94A3B8", fontSize: 13, minWidth: 92 }}>{name}</span>
+      <span style={{ color, fontSize: 14, fontWeight: 600, fontFamily: "monospace", minWidth: 56, textAlign: "right" }}>{fmtBps(chg)} bps</span>
+      <span style={{ color, fontSize: 14, fontWeight: 600, fontFamily: "monospace", minWidth: 52, textAlign: "right" }}>{fmtPct(lvl)}%</span>
     </div>
   );
   return (
     <div style={{ background: "#0F1520", border: "1px solid #2A3A50", borderRadius: 8, padding: "8px 12px" }}>
-      <div style={{ color: "#94A3B8", fontSize: 12, marginBottom: 4 }}>{fmtDate(label)}</div>
-      {row("10Y nominal", p.y10, "#FFFFFF")}
-      {row("Tasa real", p.real, ACCENT)}
-      {row("Breakeven", p.be, AMBER)}
+      <div style={{ color: "#94A3B8", fontSize: 12, marginBottom: 2 }}>{fmtDate(label)}</div>
+      <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", color: "#64748B", fontSize: 11, marginBottom: 2 }}>
+        <span style={{ minWidth: 92 }} /><span style={{ minWidth: 56, textAlign: "right" }}>cambio</span><span style={{ minWidth: 52, textAlign: "right" }}>nivel</span>
+      </div>
+      {row("10Y nominal", "#FFFFFF", p.d10, p.y10)}
+      {row("Tasa real", ACCENT, p.dreal, p.real)}
+      {row("Breakeven", AMBER, p.dbe, p.be)}
     </div>
   );
+}
+
+// end-of-line value label (rendered only at the last point)
+function endLabel(lastIdx, color, fmt) {
+  return (props) => {
+    const { x, y, index, value } = props;
+    if (index !== lastIdx || value == null) return null;
+    return (
+      <text x={x + 6} y={y} dy={4} fontSize={13} fontWeight={700} fontFamily="monospace" fill={color} textAnchor="start">
+        {fmt(value)}
+      </text>
+    );
+  };
 }
 
 export default function CurveDecomposition() {
   const [data, setData] = useState(null);
   const [error, setError] = useState(false);
   const [period, setPeriod] = useState("1A");
+  const [chartView, setChartView] = useState("cambio"); // "cambio" | "niveles"
 
   useEffect(() => {
     let cancelled = false;
@@ -177,22 +210,43 @@ export default function CurveDecomposition() {
     return { ticks: evenTicks(chartData, 7), fmt: fmtDayMonth };
   }, [chartData, period]);
 
-  // integer, evenly-spaced Y ticks with headroom
-  const { yDomain, yTicks } = useMemo(() => {
-    if (!chartData.length) return { yDomain: [0, 6], yTicks: [0, 1, 2, 3, 4, 5, 6] };
-    let mn = 0, mx = 0;
-    for (const p of chartData) {
-      const pos = Math.max(0, p.real) + Math.max(0, p.be);
-      const neg = Math.min(0, p.real) + Math.min(0, p.be);
-      mx = Math.max(mx, pos, p.y10);
-      mn = Math.min(mn, neg, p.y10);
-    }
-    const lo = Math.floor(mn) - 1;
-    const hi = Math.ceil(mx) + 1;
-    const ticks = [];
-    for (let i = lo; i <= hi; i++) ticks.push(i);
-    return { yDomain: [lo, hi], yTicks: ticks };
+  // enrich with cumulative change (bps) from the first point of the period
+  const plotData = useMemo(() => {
+    if (!chartData.length) return [];
+    const base = chartData[0];
+    return chartData.map((p) => ({
+      ...p,
+      d10: Math.round((p.y10 - base.y10) * 100),
+      dreal: Math.round((p.real - base.real) * 100),
+      dbe: Math.round((p.be - base.be) * 100),
+    }));
   }, [chartData]);
+
+  const lastIdx = plotData.length - 1;
+
+  // Y ticks for "cambio" (bps) and "niveles" (%)
+  const cambioAxis = useMemo(() => {
+    if (!plotData.length) return { domain: [0, 1], ticks: [0, 1] };
+    let mn = Infinity, mx = -Infinity;
+    for (const p of plotData) {
+      mn = Math.min(mn, p.d10, p.dreal, p.dbe, 0);
+      mx = Math.max(mx, p.d10, p.dreal, p.dbe, 0);
+    }
+    return makeTicks(mn, mx, [10, 25, 50, 100, 200]);
+  }, [plotData]);
+
+  const nivelAxis = useMemo(() => {
+    if (!plotData.length) return { domain: [0, 5], ticks: [0, 5] };
+    let mn = Infinity, mx = -Infinity;
+    for (const p of plotData) {
+      mn = Math.min(mn, p.y10, p.real, p.be);
+      mx = Math.max(mx, p.y10, p.real, p.be);
+    }
+    return makeTicks(mn, mx, [0.25, 0.5, 1, 2]);
+  }, [plotData]);
+
+  const isCambio = chartView === "cambio";
+  const yAxis = isCambio ? cambioAxis : nivelAxis;
 
   if (error && !data) {
     return (
@@ -251,76 +305,124 @@ export default function CurveDecomposition() {
         </div>
       )}
 
-      {/* chart */}
-      <div style={{ background: "#000000", borderRadius: 8, padding: "8px 4px" }}>
-        <ResponsiveContainer width="100%" height={260}>
-          <ComposedChart data={chartData} stackOffset="sign" margin={{ top: 10, right: 15, left: 0, bottom: 0 }}>
-            <CartesianGrid strokeDasharray="2 2" stroke="#FFFFFF" strokeOpacity={0.15} />
-            <XAxis dataKey="date" ticks={xConfig.ticks} tick={{ fill: "#94A3B8", fontSize: 12 }} tickLine={false}
-              axisLine={{ stroke: "#1E2D40" }} tickFormatter={xConfig.fmt} interval={0} />
-            <YAxis domain={yDomain} ticks={yTicks} tick={{ fill: "#94A3B8", fontSize: 12 }} tickLine={false}
-              axisLine={false} tickFormatter={(v) => v + "%"} width={44} allowDecimals={false} />
-            <Tooltip content={<CustomTooltip />} cursor={{ stroke: "#5B8DEF", strokeOpacity: 0.3 }} />
-            <ReferenceLine y={0} stroke="#FFFFFF" strokeOpacity={0.35} />
-            <Area type="monotone" dataKey="real" stackId="1" stroke="none" fill={ACCENT} fillOpacity={0.9} isAnimationActive={false} />
-            <Area type="monotone" dataKey="be" stackId="1" stroke="none" fill={AMBER} fillOpacity={0.9} isAnimationActive={false} />
-            <Line type="monotone" dataKey="y10" stroke="#FFFFFF" strokeWidth={1.6} dot={false} isAnimationActive={false} />
-          </ComposedChart>
-        </ResponsiveContainer>
-      </div>
+      <style>{`
+        .cd-grid { display: flex; flex-direction: column; gap: 18px; }
+        @media (min-width: 1200px) {
+          .cd-grid { flex-direction: row; align-items: stretch; }
+          .cd-chart { flex: 0 0 62%; max-width: 62%; }
+          .cd-side { flex: 1 1 38%; min-width: 0; }
+        }
+      `}</style>
 
-      {/* note */}
-      <div className="text-[12px] text-text-dim mt-1.5">
-        Cuando un componente es negativo se apila debajo del cero; la línea blanca es el 10Y nominal.
-      </div>
+      <div className="cd-grid">
+        {/* chart column */}
+        <div className="cd-chart">
+          <div className="flex items-center justify-between gap-2 mb-2">
+            <span className="text-[13px] text-text-sec">{isCambio ? "Cambio acumulado (bps)" : "Nivel (%)"}</span>
+            <div className="flex gap-1">
+              {[{ k: "cambio", l: "Cambio (bps)" }, { k: "niveles", l: "Niveles (%)" }].map((v) => {
+                const on = chartView === v.k;
+                return (
+                  <button key={v.k} onClick={() => setChartView(v.k)}
+                    className="px-3 py-1.5 rounded text-[13px] font-semibold transition border"
+                    style={on ? { background: "rgba(248,161,30,.12)", borderColor: "rgba(248,161,30,.6)", color: AMBER }
+                              : { background: "#0d0d1a", borderColor: "#1C2536", color: "#94A3B8" }}>
+                    {v.l}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
-      {/* legend */}
-      <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-[13px]">
-        <LegendItem color="#FFFFFF" label="10Y nominal" line />
-        <LegendItem color={ACCENT} label="Tasa real (TIPS)" />
-        <LegendItem color={AMBER} label="Breakeven" />
-      </div>
+          <div style={{ background: "#000000", borderRadius: 8, padding: "8px 4px" }}>
+            <ResponsiveContainer width="100%" height={400}>
+              <LineChart data={plotData} margin={{ top: 10, right: 54, left: 0, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="2 2" stroke="#FFFFFF" strokeOpacity={0.15} />
+                <XAxis dataKey="date" ticks={xConfig.ticks} tick={{ fill: "#94A3B8", fontSize: 13 }} tickLine={false}
+                  axisLine={{ stroke: "#1E2D40" }} tickFormatter={xConfig.fmt} interval={0} />
+                <YAxis domain={yAxis.domain} ticks={yAxis.ticks} tick={{ fill: "#94A3B8", fontSize: 13 }} tickLine={false}
+                  axisLine={false} width={46}
+                  tickFormatter={(v) => isCambio ? (v > 0 ? "+" + v : "" + v) : (Number.isInteger(v) ? v : v.toFixed(2).replace(".", ",")) + "%"} />
+                <Tooltip content={<CustomTooltip />} cursor={{ stroke: "#5B8DEF", strokeOpacity: 0.3 }} />
+                {isCambio && <ReferenceLine y={0} strokeDasharray="4 4" stroke="#FFFFFF" strokeOpacity={0.3} />}
+                {isCambio ? (
+                  <>
+                    <Line type="monotone" dataKey="d10" stroke="#FFFFFF" strokeWidth={2.4} dot={false} isAnimationActive={false}>
+                      <LabelList content={endLabel(lastIdx, "#FFFFFF", fmtBps)} />
+                    </Line>
+                    <Line type="monotone" dataKey="dreal" stroke={ACCENT} strokeWidth={1.8} dot={false} isAnimationActive={false}>
+                      <LabelList content={endLabel(lastIdx, ACCENT, fmtBps)} />
+                    </Line>
+                    <Line type="monotone" dataKey="dbe" stroke={AMBER} strokeWidth={1.8} dot={false} isAnimationActive={false}>
+                      <LabelList content={endLabel(lastIdx, AMBER, fmtBps)} />
+                    </Line>
+                  </>
+                ) : (
+                  <>
+                    <Line type="monotone" dataKey="y10" stroke="#FFFFFF" strokeWidth={2.4} dot={false} isAnimationActive={false}>
+                      <LabelList content={endLabel(lastIdx, "#FFFFFF", (v) => fmtPct(v))} />
+                    </Line>
+                    <Line type="monotone" dataKey="real" stroke={ACCENT} strokeWidth={1.8} dot={false} isAnimationActive={false}>
+                      <LabelList content={endLabel(lastIdx, ACCENT, (v) => fmtPct(v))} />
+                    </Line>
+                    <Line type="monotone" dataKey="be" stroke={AMBER} strokeWidth={1.8} dot={false} isAnimationActive={false}>
+                      <LabelList content={endLabel(lastIdx, AMBER, (v) => fmtPct(v))} />
+                    </Line>
+                  </>
+                )}
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
 
-      {/* change table */}
-      {changes && (
-        <div className="mt-4 overflow-x-auto">
-          <div className="text-[13px] font-bold text-accent uppercase tracking-wider mb-2">Qué explica el movimiento del 10Y</div>
-          <table className="w-full" style={{ minWidth: 460, borderCollapse: "collapse" }}>
-            <thead>
-              <tr className="text-[13px] text-text-sec border-b border-border">
-                <th className="text-left font-semibold py-1.5 pr-3"></th>
-                {cols.map((c) => <th key={c} className="text-right font-semibold py-1.5 px-2">{c}</th>)}
-              </tr>
-            </thead>
-            <tbody className="font-mono">
-              <tr className="border-b border-border/60">
-                <td className="text-left py-1.5 pr-3 text-[14px] text-white font-semibold" style={{ fontFamily: "var(--font-sans)" }}>Variación del 10Y</td>
-                {cols.map((c) => (
-                  <td key={c} className="text-right py-1.5 px-2 text-[14px] font-bold" style={{ color: bpsColor(changes.cols[c]?.y10) }}>
-                    {changes.cols[c] ? fmtBps(changes.cols[c].y10) : "–"}
-                  </td>
-                ))}
-              </tr>
-              <tr><td className="text-[12px] text-text-dim pt-2 pb-1" colSpan={cols.length + 1} style={{ fontFamily: "var(--font-sans)" }}>de la cual (bps):</td></tr>
-              {rows.map((r) => (
-                <tr key={r.key} className="border-b border-border/40">
-                  <td className="text-left py-1.5 pr-3 text-[14px]" style={{ color: r.color, fontFamily: "var(--font-sans)" }}>{r.label}</td>
+          {/* legend */}
+          <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-[13px]">
+            <LegendItem color="#FFFFFF" label="10Y nominal" line />
+            <LegendItem color={ACCENT} label="Tasa real (TIPS)" />
+            <LegendItem color={AMBER} label="Breakeven" />
+          </div>
+        </div>
+
+        {/* table + sentence column */}
+        {changes && (
+          <div className="cd-side overflow-x-auto">
+            <div className="text-[13px] font-bold text-accent uppercase tracking-wider mb-2">Qué explica el movimiento del 10Y</div>
+            <table className="w-full" style={{ minWidth: 300, borderCollapse: "collapse" }}>
+              <thead>
+                <tr className="text-[13px] text-text-sec border-b border-border">
+                  <th className="text-left font-semibold py-1.5 pr-3"></th>
+                  {cols.map((c) => <th key={c} className="text-right font-semibold py-1.5 px-2">{c}</th>)}
+                </tr>
+              </thead>
+              <tbody className="font-mono">
+                <tr className="border-b border-border/60">
+                  <td className="text-left py-1.5 pr-3 text-[14px] text-white font-semibold" style={{ fontFamily: "var(--font-sans)" }}>Variación del 10Y</td>
                   {cols.map((c) => (
-                    <td key={c} className="text-right py-1.5 px-2 text-[14px]" style={{ color: bpsColor(changes.cols[c]?.[r.key]) }}>
-                      {changes.cols[c] ? fmtBps(changes.cols[c][r.key]) : "–"}
+                    <td key={c} className="text-right py-1.5 px-2 text-[14px] font-bold" style={{ color: bpsColor(changes.cols[c]?.y10) }}>
+                      {changes.cols[c] ? fmtBps(changes.cols[c].y10) : "–"}
                     </td>
                   ))}
                 </tr>
-              ))}
-            </tbody>
-          </table>
-          {/* automatic sentence */}
-          <div className="text-[13px] text-text-sec mt-3 leading-relaxed">
-            {s1m && <div>{s1m}</div>}
-            {sytd && <div>{sytd}</div>}
+                <tr><td className="text-[12px] text-text-dim pt-2 pb-1" colSpan={cols.length + 1} style={{ fontFamily: "var(--font-sans)" }}>de la cual (bps):</td></tr>
+                {rows.map((r) => (
+                  <tr key={r.key} className="border-b border-border/40">
+                    <td className="text-left py-1.5 pr-3 text-[14px]" style={{ color: r.color, fontFamily: "var(--font-sans)" }}>{r.label}</td>
+                    {cols.map((c) => (
+                      <td key={c} className="text-right py-1.5 px-2 text-[14px]" style={{ color: bpsColor(changes.cols[c]?.[r.key]) }}>
+                        {changes.cols[c] ? fmtBps(changes.cols[c][r.key]) : "–"}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {/* automatic sentence */}
+            <div className="text-[13px] text-text-sec mt-3 leading-relaxed">
+              {s1m && <div>{s1m}</div>}
+              {sytd && <div>{sytd}</div>}
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
       {/* footer */}
       <div className="text-[12px] text-text-dim mt-4 leading-relaxed border-t border-border pt-3">
