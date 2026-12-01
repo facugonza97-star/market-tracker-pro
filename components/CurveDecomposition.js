@@ -35,6 +35,28 @@ function fmtMonth(d) {
   return new Date(d + "T00:00:00Z").toLocaleDateString("es-UY", { month: "long", year: "numeric", timeZone: "UTC" });
 }
 
+const MES_ABBR = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
+function fmtAxis(dateStr) {
+  const d = new Date(dateStr + "T00:00:00Z");
+  return `${MES_ABBR[d.getUTCMonth()]} ${String(d.getUTCFullYear() % 100).padStart(2, "0")}`;
+}
+// Evenly-spaced category ticks: first data point of each interval bucket,
+// thinned to at most maxTicks so labels never overlap.
+function buildTicks(data, stepMonths, maxTicks = 11) {
+  const raw = [];
+  let lastKey = null;
+  for (const p of data) {
+    const d = new Date(p.date + "T00:00:00Z");
+    const m = d.getUTCMonth();
+    if (m % stepMonths !== 0) continue;
+    const key = `${d.getUTCFullYear()}-${m}`;
+    if (key !== lastKey) { raw.push(p.date); lastKey = key; }
+  }
+  if (raw.length <= maxTicks) return raw;
+  const step = Math.ceil(raw.length / maxTicks);
+  return raw.filter((_, i) => i % step === 0);
+}
+
 function isoWeekKey(dateStr) {
   const d = new Date(dateStr + "T00:00:00Z");
   const day = (d.getUTCDay() + 6) % 7;
@@ -130,15 +152,25 @@ export default function CurveDecomposition() {
     return { "1M": delta(back(30)), "3M": delta(back(91)), YTD: delta(ytdBase), "1A": delta(back(365)) };
   }, [series]);
 
-  const yDomain = useMemo(() => {
-    if (!chartData.length) return [0, 5];
+  // integer, evenly-spaced Y ticks with headroom above and below
+  const { yDomain, yTicks } = useMemo(() => {
+    if (!chartData.length) return { yDomain: [0, 6], yTicks: [0, 1, 2, 3, 4, 5, 6] };
     let mn = 0, mx = 0;
     for (const p of chartData) {
-      mn = Math.min(mn, p.y10, p.real, p.infl, p.tp, p.real + Math.min(0, p.infl) + Math.min(0, p.tp));
-      mx = Math.max(mx, p.y10, p.real, p.infl, p.tp);
+      const pos = Math.max(0, p.real) + Math.max(0, p.infl) + Math.max(0, p.tp);
+      const neg = Math.min(0, p.real) + Math.min(0, p.infl) + Math.min(0, p.tp);
+      mx = Math.max(mx, pos, p.y10);
+      mn = Math.min(mn, neg, p.y10);
     }
-    return [Math.floor(mn * 2) / 2 - 0.2, Math.ceil(mx * 2) / 2 + 0.3];
+    const lo = Math.floor(mn) - 1;
+    const hi = Math.ceil(mx) + 1;
+    const ticks = [];
+    for (let i = lo; i <= hi; i++) ticks.push(i);
+    return { yDomain: [lo, hi], yTicks: ticks };
   }, [chartData]);
+
+  const stepMonths = period === "1A" ? 2 : (period === "3A" || period === "5A") ? 6 : 12;
+  const xTicks = useMemo(() => buildTicks(chartData, stepMonths), [chartData, stepMonths]);
 
   if (error && !data) {
     return (
@@ -202,10 +234,10 @@ export default function CurveDecomposition() {
         <ResponsiveContainer width="100%" height={260}>
           <ComposedChart data={chartData} stackOffset="sign" margin={{ top: 10, right: 15, left: 0, bottom: 0 }}>
             <CartesianGrid strokeDasharray="2 2" stroke="#FFFFFF" strokeOpacity={0.15} />
-            <XAxis dataKey="date" tick={{ fill: "#94A3B8", fontSize: 12 }} tickLine={false} axisLine={{ stroke: "#1E2D40" }}
-              tickFormatter={(d) => d?.slice(0, 7)} minTickGap={48} />
-            <YAxis domain={yDomain} tick={{ fill: "#94A3B8", fontSize: 12 }} tickLine={false} axisLine={false}
-              tickFormatter={(v) => v.toFixed(1) + "%"} width={48} />
+            <XAxis dataKey="date" ticks={xTicks} tick={{ fill: "#94A3B8", fontSize: 12 }} tickLine={false}
+              axisLine={{ stroke: "#1E2D40" }} tickFormatter={fmtAxis} interval={0} />
+            <YAxis domain={yDomain} ticks={yTicks} tick={{ fill: "#94A3B8", fontSize: 12 }} tickLine={false}
+              axisLine={false} tickFormatter={(v) => v + "%"} width={44} allowDecimals={false} />
             <Tooltip content={<CustomTooltip />} cursor={{ stroke: "#5B8DEF", strokeOpacity: 0.3 }} />
             <ReferenceLine y={0} stroke="#FFFFFF" strokeOpacity={0.35} />
             <Area type="monotone" dataKey="real" stackId="1" stroke="none" fill={ACCENT} fillOpacity={0.9} isAnimationActive={false} />
@@ -214,6 +246,11 @@ export default function CurveDecomposition() {
             <Line type="monotone" dataKey="y10" stroke="#FFFFFF" strokeWidth={1.6} dot={false} isAnimationActive={false} />
           </ComposedChart>
         </ResponsiveContainer>
+      </div>
+
+      {/* note */}
+      <div className="text-[12px] text-text-dim mt-1.5">
+        Cuando un componente es negativo se apila debajo del cero; la línea blanca es el 10Y nominal.
       </div>
 
       {/* legend */}
