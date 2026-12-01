@@ -4,18 +4,17 @@ import {
   ComposedChart, Area, Line, XAxis, YAxis, CartesianGrid, Tooltip, ReferenceLine, ResponsiveContainer,
 } from "recharts";
 
-const ACCENT = "#5B8DEF";   // tasa real esperada
-const AMBER = "#F8A11E";    // inflación esperada
-const VIOLET = "#B48EF7";   // term premium
+const ACCENT = "#5B8DEF";   // tasa real (TIPS)
+const AMBER = "#F8A11E";    // breakeven
 const POS = "#4AF6C3";
 const NEG = "#FF433D";
 
 const PERIODS = [
+  { key: "1M", days: 30 },
+  { key: "3M", days: 91 },
+  { key: "6M", days: 182 },
   { key: "1A", days: 365 },
   { key: "3A", days: 1095 },
-  { key: "5A", days: 1825 },
-  { key: "10A", days: 3650 },
-  { key: "Máx", days: null },
 ];
 
 function fmtPct(v, dec = 2) {
@@ -30,19 +29,19 @@ function fmtDate(d) {
   if (!d) return "–";
   return new Date(d + "T00:00:00Z").toLocaleDateString("es-UY", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" });
 }
-function fmtMonth(d) {
-  if (!d) return "–";
-  return new Date(d + "T00:00:00Z").toLocaleDateString("es-UY", { month: "long", year: "numeric", timeZone: "UTC" });
-}
 
 const MES_ABBR = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
-function fmtAxis(dateStr) {
+function fmtMonthYear(dateStr) {
   const d = new Date(dateStr + "T00:00:00Z");
   return `${MES_ABBR[d.getUTCMonth()]} ${String(d.getUTCFullYear() % 100).padStart(2, "0")}`;
 }
-// Evenly-spaced category ticks: first data point of each interval bucket,
-// thinned to at most maxTicks so labels never overlap.
-function buildTicks(data, stepMonths, maxTicks = 11) {
+function fmtDayMonth(dateStr) {
+  const d = new Date(dateStr + "T00:00:00Z");
+  return `${d.getUTCDate()} ${MES_ABBR[d.getUTCMonth()]}`;
+}
+
+// month-bucket ticks (first point of each interval), thinned to <= maxTicks
+function monthTicks(data, stepMonths, maxTicks = 11) {
   const raw = [];
   let lastKey = null;
   for (const p of data) {
@@ -55,6 +54,13 @@ function buildTicks(data, stepMonths, maxTicks = 11) {
   if (raw.length <= maxTicks) return raw;
   const step = Math.ceil(raw.length / maxTicks);
   return raw.filter((_, i) => i % step === 0);
+}
+// evenly-spaced ticks by index, for short ranges
+function evenTicks(data, n = 7) {
+  if (data.length <= n) return data.map((p) => p.date);
+  const out = [];
+  for (let i = 0; i < n; i++) out.push(data[Math.round((i * (data.length - 1)) / (n - 1))].date);
+  return [...new Set(out)];
 }
 
 function isoWeekKey(dateStr) {
@@ -80,23 +86,38 @@ function lastOnOrBefore(arr, target) {
   return idx >= 0 ? arr[idx] : null;
 }
 
+// automatic plain-language sentence for a change (formula, not AI)
+function changeSentence(prefix, base, cur) {
+  if (!base || !cur) return null;
+  const tot = Math.round((cur.y10 - base.y10) * 100);
+  const real = Math.round((cur.real - base.real) * 100);
+  const be = Math.round((cur.be - base.be) * 100);
+  if (Math.abs(tot) < 5) return `${prefix} el 10Y sin cambios relevantes.`;
+  const verb = tot > 0 ? "subió" : "bajó";
+  if (real * be < 0) {
+    return `${prefix} el 10Y ${verb} ${Math.abs(tot)} bps: tasa real ${fmtBps(real)} bps, breakeven ${fmtBps(be)} bps.`;
+  }
+  const ar = Math.abs(real), ab = Math.abs(be), den = ar + ab || 1;
+  const pr = Math.round((ar / den) * 100);
+  return `${prefix} el 10Y ${verb} ${Math.abs(tot)} bps: ${pr}% por tasa real y ${100 - pr}% por breakeven.`;
+}
+
 function CustomTooltip({ active, payload, label }) {
   if (!active || !payload?.length) return null;
   const p = payload[0]?.payload;
   if (!p) return null;
   const row = (name, val, color) => (
     <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 3 }}>
-      <span style={{ color: "#94A3B8", fontSize: 12, minWidth: 92 }}>{name}</span>
+      <span style={{ color: "#94A3B8", fontSize: 13, minWidth: 110 }}>{name}</span>
       <span style={{ color, fontSize: 14, fontWeight: 600, fontFamily: "monospace" }}>{fmtPct(val)}%</span>
     </div>
   );
   return (
     <div style={{ background: "#0F1520", border: "1px solid #2A3A50", borderRadius: 8, padding: "8px 12px" }}>
       <div style={{ color: "#94A3B8", fontSize: 12, marginBottom: 4 }}>{fmtDate(label)}</div>
-      {row("10Y", p.y10, "#FFFFFF")}
+      {row("10Y nominal", p.y10, "#FFFFFF")}
       {row("Tasa real", p.real, ACCENT)}
-      {row("Inflación", p.infl, AMBER)}
-      {row("Term premium", p.tp, VIOLET)}
+      {row("Breakeven", p.be, AMBER)}
     </div>
   );
 }
@@ -104,7 +125,7 @@ function CustomTooltip({ active, payload, label }) {
 export default function CurveDecomposition() {
   const [data, setData] = useState(null);
   const [error, setError] = useState(false);
-  const [period, setPeriod] = useState("5A");
+  const [period, setPeriod] = useState("1A");
 
   useEffect(() => {
     let cancelled = false;
@@ -124,19 +145,14 @@ export default function CurveDecomposition() {
 
   const chartData = useMemo(() => {
     if (!series.length) return [];
-    const p = PERIODS.find((x) => x.key === period) || PERIODS[2];
-    let slice = series;
-    if (p.days) {
-      const cut = new Date(new Date(series[series.length - 1].date + "T00:00:00Z").getTime() - p.days * 86400000)
-        .toISOString().split("T")[0];
-      slice = series.filter((x) => x.date >= cut);
-    }
-    // weekly when the range is longer than 3 years
-    const weekly = p.days === null || p.days > 1095;
-    return weekly ? toWeekly(slice) : slice;
+    const p = PERIODS.find((x) => x.key === period) || PERIODS[3];
+    const cut = new Date(new Date(series[series.length - 1].date + "T00:00:00Z").getTime() - p.days * 86400000)
+      .toISOString().split("T")[0];
+    const slice = series.filter((x) => x.date >= cut);
+    return period === "3A" ? toWeekly(slice) : slice;
   }, [series, period]);
 
-  // change table (bps) for 1M / 3M / YTD / 1A
+  // change table (bps) for 1S / 1M / 3M / YTD / 1A
   const changes = useMemo(() => {
     if (!series.length) return null;
     const lastP = series[series.length - 1];
@@ -146,19 +162,28 @@ export default function CurveDecomposition() {
     const delta = (base) => base ? {
       y10: Math.round((lastP.y10 - base.y10) * 100),
       real: Math.round((lastP.real - base.real) * 100),
-      infl: Math.round((lastP.infl - base.infl) * 100),
-      tp: Math.round((lastP.tp - base.tp) * 100),
+      be: Math.round((lastP.be - base.be) * 100),
     } : null;
-    return { "1M": delta(back(30)), "3M": delta(back(91)), YTD: delta(ytdBase), "1A": delta(back(365)) };
+    return {
+      bases: { "1M": back(30), YTD: ytdBase },
+      cols: { "1S": delta(back(7)), "1M": delta(back(30)), "3M": delta(back(91)), YTD: delta(ytdBase), "1A": delta(back(365)) },
+    };
   }, [series]);
 
-  // integer, evenly-spaced Y ticks with headroom above and below
+  // X axis config per period
+  const xConfig = useMemo(() => {
+    if (period === "1A") return { ticks: monthTicks(chartData, 2), fmt: fmtMonthYear };
+    if (period === "3A") return { ticks: monthTicks(chartData, 6), fmt: fmtMonthYear };
+    return { ticks: evenTicks(chartData, 7), fmt: fmtDayMonth };
+  }, [chartData, period]);
+
+  // integer, evenly-spaced Y ticks with headroom
   const { yDomain, yTicks } = useMemo(() => {
     if (!chartData.length) return { yDomain: [0, 6], yTicks: [0, 1, 2, 3, 4, 5, 6] };
     let mn = 0, mx = 0;
     for (const p of chartData) {
-      const pos = Math.max(0, p.real) + Math.max(0, p.infl) + Math.max(0, p.tp);
-      const neg = Math.min(0, p.real) + Math.min(0, p.infl) + Math.min(0, p.tp);
+      const pos = Math.max(0, p.real) + Math.max(0, p.be);
+      const neg = Math.min(0, p.real) + Math.min(0, p.be);
       mx = Math.max(mx, pos, p.y10);
       mn = Math.min(mn, neg, p.y10);
     }
@@ -168,9 +193,6 @@ export default function CurveDecomposition() {
     for (let i = lo; i <= hi; i++) ticks.push(i);
     return { yDomain: [lo, hi], yTicks: ticks };
   }, [chartData]);
-
-  const stepMonths = period === "1A" ? 2 : (period === "3A" || period === "5A") ? 6 : 12;
-  const xTicks = useMemo(() => buildTicks(chartData, stepMonths), [chartData, stepMonths]);
 
   if (error && !data) {
     return (
@@ -189,13 +211,15 @@ export default function CurveDecomposition() {
     );
   }
 
-  const cols = ["1M", "3M", "YTD", "1A"];
+  const cols = ["1S", "1M", "3M", "YTD", "1A"];
   const rows = [
-    { key: "real", label: "Tasa real esperada", color: ACCENT },
-    { key: "infl", label: "Inflación esperada", color: AMBER },
-    { key: "tp", label: "Term premium", color: VIOLET },
+    { key: "real", label: "Tasa real", color: ACCENT },
+    { key: "be", label: "Breakeven", color: AMBER },
   ];
   const bpsColor = (v) => (v == null ? "#64748B" : v > 0 ? POS : v < 0 ? NEG : "#94A3B8");
+
+  const s1m = changes ? changeSentence("En el último mes", changes.bases["1M"], last) : null;
+  const sytd = changes ? changeSentence("En lo que va del año", changes.bases.YTD, last) : null;
 
   return (
     <div className="bg-card border border-border rounded-xl p-5">
@@ -223,9 +247,7 @@ export default function CurveDecomposition() {
           <span className="text-[14px] text-text-sec">=</span>
           <span className="text-[14px]">Tasa real <b style={{ color: ACCENT }}>{fmtPct(last.real)}</b></span>
           <span className="text-[14px] text-text-sec">+</span>
-          <span className="text-[14px]">Inflación <b style={{ color: AMBER }}>{fmtPct(last.infl)}</b></span>
-          <span className="text-[14px] text-text-sec">+</span>
-          <span className="text-[14px]">Term premium <b style={{ color: VIOLET }}>{fmtPct(last.tp)}</b></span>
+          <span className="text-[14px]">Breakeven <b style={{ color: AMBER }}>{fmtPct(last.be)}</b></span>
         </div>
       )}
 
@@ -234,15 +256,14 @@ export default function CurveDecomposition() {
         <ResponsiveContainer width="100%" height={260}>
           <ComposedChart data={chartData} stackOffset="sign" margin={{ top: 10, right: 15, left: 0, bottom: 0 }}>
             <CartesianGrid strokeDasharray="2 2" stroke="#FFFFFF" strokeOpacity={0.15} />
-            <XAxis dataKey="date" ticks={xTicks} tick={{ fill: "#94A3B8", fontSize: 12 }} tickLine={false}
-              axisLine={{ stroke: "#1E2D40" }} tickFormatter={fmtAxis} interval={0} />
+            <XAxis dataKey="date" ticks={xConfig.ticks} tick={{ fill: "#94A3B8", fontSize: 12 }} tickLine={false}
+              axisLine={{ stroke: "#1E2D40" }} tickFormatter={xConfig.fmt} interval={0} />
             <YAxis domain={yDomain} ticks={yTicks} tick={{ fill: "#94A3B8", fontSize: 12 }} tickLine={false}
               axisLine={false} tickFormatter={(v) => v + "%"} width={44} allowDecimals={false} />
             <Tooltip content={<CustomTooltip />} cursor={{ stroke: "#5B8DEF", strokeOpacity: 0.3 }} />
             <ReferenceLine y={0} stroke="#FFFFFF" strokeOpacity={0.35} />
             <Area type="monotone" dataKey="real" stackId="1" stroke="none" fill={ACCENT} fillOpacity={0.9} isAnimationActive={false} />
-            <Area type="monotone" dataKey="infl" stackId="1" stroke="none" fill={AMBER} fillOpacity={0.9} isAnimationActive={false} />
-            <Area type="monotone" dataKey="tp" stackId="1" stroke="none" fill={VIOLET} fillOpacity={0.9} isAnimationActive={false} />
+            <Area type="monotone" dataKey="be" stackId="1" stroke="none" fill={AMBER} fillOpacity={0.9} isAnimationActive={false} />
             <Line type="monotone" dataKey="y10" stroke="#FFFFFF" strokeWidth={1.6} dot={false} isAnimationActive={false} />
           </ComposedChart>
         </ResponsiveContainer>
@@ -256,16 +277,15 @@ export default function CurveDecomposition() {
       {/* legend */}
       <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-[13px]">
         <LegendItem color="#FFFFFF" label="10Y nominal" line />
-        <LegendItem color={ACCENT} label="Tasa real esperada" />
-        <LegendItem color={AMBER} label="Inflación esperada" />
-        <LegendItem color={VIOLET} label="Term premium" />
+        <LegendItem color={ACCENT} label="Tasa real (TIPS)" />
+        <LegendItem color={AMBER} label="Breakeven" />
       </div>
 
       {/* change table */}
       {changes && (
         <div className="mt-4 overflow-x-auto">
           <div className="text-[13px] font-bold text-accent uppercase tracking-wider mb-2">Qué explica el movimiento del 10Y</div>
-          <table className="w-full" style={{ minWidth: 420, borderCollapse: "collapse" }}>
+          <table className="w-full" style={{ minWidth: 460, borderCollapse: "collapse" }}>
             <thead>
               <tr className="text-[13px] text-text-sec border-b border-border">
                 <th className="text-left font-semibold py-1.5 pr-3"></th>
@@ -276,8 +296,8 @@ export default function CurveDecomposition() {
               <tr className="border-b border-border/60">
                 <td className="text-left py-1.5 pr-3 text-[14px] text-white font-semibold" style={{ fontFamily: "var(--font-sans)" }}>Variación del 10Y</td>
                 {cols.map((c) => (
-                  <td key={c} className="text-right py-1.5 px-2 text-[14px] font-bold" style={{ color: bpsColor(changes[c]?.y10) }}>
-                    {changes[c] ? fmtBps(changes[c].y10) : "–"}
+                  <td key={c} className="text-right py-1.5 px-2 text-[14px] font-bold" style={{ color: bpsColor(changes.cols[c]?.y10) }}>
+                    {changes.cols[c] ? fmtBps(changes.cols[c].y10) : "–"}
                   </td>
                 ))}
               </tr>
@@ -286,22 +306,27 @@ export default function CurveDecomposition() {
                 <tr key={r.key} className="border-b border-border/40">
                   <td className="text-left py-1.5 pr-3 text-[14px]" style={{ color: r.color, fontFamily: "var(--font-sans)" }}>{r.label}</td>
                   {cols.map((c) => (
-                    <td key={c} className="text-right py-1.5 px-2 text-[14px]" style={{ color: bpsColor(changes[c]?.[r.key]) }}>
-                      {changes[c] ? fmtBps(changes[c][r.key]) : "–"}
+                    <td key={c} className="text-right py-1.5 px-2 text-[14px]" style={{ color: bpsColor(changes.cols[c]?.[r.key]) }}>
+                      {changes.cols[c] ? fmtBps(changes.cols[c][r.key]) : "–"}
                     </td>
                   ))}
                 </tr>
               ))}
             </tbody>
           </table>
+          {/* automatic sentence */}
+          <div className="text-[13px] text-text-sec mt-3 leading-relaxed">
+            {s1m && <div>{s1m}</div>}
+            {sytd && <div>{sytd}</div>}
+          </div>
         </div>
       )}
 
       {/* footer */}
       <div className="text-[12px] text-text-dim mt-4 leading-relaxed border-t border-border pt-3">
-        Fuente: FRED. Term premium: modelo ACM de la Fed de Nueva York. Inflación esperada: modelo del Cleveland Fed
-        (último dato: {fmtMonth(data.inflMonth)}). La tasa real esperada es el residual y absorbe las diferencias entre modelos.
-        Son estimaciones: sirven para ver tendencias y órdenes de magnitud, no como datos observados. Datos al {fmtDate(data.lastDate)}.
+        Fuente: FRED. Tasa real = rendimiento de los TIPS (indexados al CPI). Breakeven = nominal menos TIPS; incluye prima
+        de riesgo de inflación y de liquidez de los TIPS, por lo que no equivale a inflación esperada pura. El term premium
+        está repartido dentro de ambas piezas. Datos al {fmtDate(data.lastDate)}.
       </div>
     </div>
   );
