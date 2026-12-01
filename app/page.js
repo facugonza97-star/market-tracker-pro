@@ -15,6 +15,7 @@ import PongGame from "@/components/PongGame";
 import PongPVP from "@/components/PongPVP";
 import MacroPanel from "@/components/MacroPanel";
 import CreditSpreads from "@/components/CreditSpreads";
+import CurveDecomposition from "@/components/CurveDecomposition";
 import CountryReturns from "@/components/CountryReturns";
 import Laboratorio from "@/components/Laboratorio";
 import Header from "@/components/Header";
@@ -137,6 +138,7 @@ export default function Home() {
               <LRMPanel />
             </div>
           </div>
+          <CurveDecomposition />
           <CreditSpreads />
           <EconCalendar />
         </div>
